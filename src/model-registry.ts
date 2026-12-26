@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto';
-import { IMAGE_MODELS, resolveImageModel } from './types.js';
-import type { Action, ImageGenerationParams, Model } from './types.js';
+import { IMAGE_MODELS, MEDIUM_MODEL, resolveImageModel } from './types.js';
+import type { Action, ImageGenerationParams, Model, Sampler } from './types.js';
 
 export interface ModelCapability {
   paramsVersion: 3 | 4;
@@ -14,6 +14,7 @@ export interface ModelCapability {
   supportsTransparent: boolean;
   varietyBase: number | null;
   preferBrownian: boolean;
+  fixedSampling?: { steps: number; sampler: Sampler; cfg_rescale: number };
   inpaintingModel: string;
   inpaintingFallbackNotice?: string;
 }
@@ -52,6 +53,11 @@ export const MODEL_REGISTRY: Readonly<Record<Model, ModelCapability>> = {
     ...v5,
     inpaintingModel: 'nai-diffusion-5-full-inpainting',
     inpaintingFallbackNotice: 'V5 Curated 无独立重绘模型，已使用同代 nai-diffusion-5-full-inpainting。',
+  },
+  [MEDIUM_MODEL]: {
+    ...v5, defaultSteps: 14,
+    fixedSampling: { steps: 14, sampler: 'k_euler_ancestral', cfg_rescale: 0 },
+    inpaintingModel: `${MEDIUM_MODEL}-inpainting`,
   },
   'nai-diffusion-4-5-full': { ...v45, inpaintingModel: 'nai-diffusion-4-5-full-inpainting' },
   'nai-diffusion-4-5-curated': { ...v45, defaultScale: 5, inpaintingModel: 'nai-diffusion-4-5-curated-inpainting' },

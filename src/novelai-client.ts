@@ -124,7 +124,7 @@ function buildGenerationRequest(params: ImageGenerationParams): {
     ? `transparent background, ${params.prompt}`
     : params.prompt;
   const negativePrompt = params.negative_prompt ?? '';
-  const requestedSampler = params.sampler ?? 'k_euler_ancestral';
+  const requestedSampler = capability.fixedSampling?.sampler ?? params.sampler ?? 'k_euler_ancestral';
   const sampler = action === 'infill' && isDdim(requestedSampler) ? 'k_euler_ancestral' : requestedSampler;
   const noiseSchedule = params.noise_schedule ?? 'karras';
   const seed = normalizeSeed(params.seed);
@@ -144,9 +144,9 @@ function buildGenerationRequest(params: ImageGenerationParams): {
     height,
     scale: params.scale ?? capability.defaultScale,
     sampler,
-    steps: checkInteger(params.steps ?? capability.defaultSteps, 'steps', 1, 50),
+    steps: checkInteger(capability.fixedSampling?.steps ?? params.steps ?? capability.defaultSteps, 'steps', 1, 50),
     n_samples: 1,
-    cfg_rescale: checkRange(params.cfg_rescale ?? 0, 'cfg_rescale', 0, 1),
+    cfg_rescale: checkRange(capability.fixedSampling?.cfg_rescale ?? params.cfg_rescale ?? 0, 'cfg_rescale', 0, 1),
     skip_cfg_above_sigma: varietySigma,
     seed,
     negative_prompt: negativePrompt,
@@ -313,6 +313,20 @@ interface UpstreamResponse {
   status: number;
 }
 
+function parseRetryAfter(value: string | null): number | undefined {
+  if (!value) return undefined;
+  const now = Date.now();
+  const retryAt = /^\d+$/.test(value) ? now + Number(value) * 1000
+    : value.endsWith(' GMT') ? Date.parse(value) : NaN;
+  return retryAt > now && retryAt <= 8.64e15 ? retryAt : undefined;
+}
+
+export class NovelAIHttpError extends Error {
+  constructor(readonly status: number, message: string, readonly retryAt?: number) {
+    super(message);
+  }
+}
+
 export class NovelAIClient {
   private readonly baseUrl: string;
   private readonly timeoutMs: number;
@@ -360,8 +374,9 @@ export class NovelAIClient {
       const location = response ? `HTTP ${response.status} ${route}` : route;
       throw new Error(`NovelAI ${signal.aborted ? '请求超时' : '请求失败'}（${location}）`);
     }
+    const retryAt = response.status === 429 ? parseRetryAfter(response.headers.get('retry-after')) : undefined;
     const summary = await upstreamErrorSummary(response, this.apiKey);
-    throw new Error(`NovelAI HTTP ${response.status} ${route}（请求编号 ${correlationId}）：${summary}`);
+    throw new NovelAIHttpError(response.status, `NovelAI HTTP ${response.status} ${route}（请求编号 ${correlationId}）：${summary}`, retryAt);
   }
 
   private async readJson(path: string): Promise<{ raw: unknown; status: number }> {

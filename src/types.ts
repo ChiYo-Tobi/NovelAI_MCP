@@ -1,9 +1,14 @@
 export const DEFAULT_MODEL = 'nai-diffusion-5-full';
+export const MEDIUM_MODEL = 'nai-diffusion-5-full-medium';
+export const FREE_IMAGE_MODELS = [
+  MEDIUM_MODEL,
+  'nai-diffusion-4-5-full',
+  'nai-diffusion-4-5-curated',
+] as const;
 export const IMAGE_MODELS = [
   DEFAULT_MODEL,
   'nai-diffusion-5-curated',
-  'nai-diffusion-4-5-full',
-  'nai-diffusion-4-5-curated',
+  ...FREE_IMAGE_MODELS,
 ] as const;
 export type Model = (typeof IMAGE_MODELS)[number];
 

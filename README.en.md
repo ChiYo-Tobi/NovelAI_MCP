@@ -12,14 +12,18 @@ Add **`https://api.chiyotobi.party/mcp/mcp`** to a **Streamable HTTP** MCP clien
 | Usage charged to | A server-side default credential; all anonymous users share the free pools | Your `USER_API_KEY` at the upstream service, not the free pools |
 | Generation limits | One image; width and height must each be multiples of 64, width × height ≤ 1,048,576, steps ≤ 28. No image, precise or Vibe references | Tool and model input constraints still apply; the upstream service determines charges |
 
-The **rolling five-hour window** counts V4.5 Full and Curated **together, up to 400 images**, and V5 Full and Curated **together, up to 100 images**. These are not separate allowances per user or model. A free request reserves a slot on disk before generation; a failed generation rolls back its reservation. Restarting with the same data volume does not reset usage. An invalid personal key does not fall back to the server's credential.
+All anonymous users share two **rolling five-hour** allowances. **V5 Medium has 70 images** and **V4.5 Full and Curated share 400 images**. A free request reserves a slot on disk before generation. A failed generation releases its slot. Restarting with the same data volume preserves usage. When a pool is full, the tool shows the estimated next opening in Beijing time. An invalid personal key does not fall back to the server's credential.
 
-There are four models. **V5 Full** is the default for generation without references. For a paid request using precise or Vibe references, select the corresponding V4.5 model. Text-to-image generation returns one image in both modes (`n_samples` is fixed at 1).
+Anonymous requests default to **V5 Medium**. Personal requests still default to **V5 Full**. For precise or Vibe references, use a personal key and explicitly select the corresponding V4.5 model. Text-to-image generation returns one image in both modes (`n_samples` is fixed at 1).
 
-| Family | Full | Curated |
+| Model | Anonymous | Personal |
 |---|---|---|
-| V5 | `nai-diffusion-5-full` (default) | `nai-diffusion-5-curated` |
-| V4.5 | `nai-diffusion-4-5-full` | `nai-diffusion-4-5-curated` |
+| `nai-diffusion-5-full-medium` | Default | Available |
+| `nai-diffusion-5-full` | — | Default |
+| `nai-diffusion-5-curated` | — | Available |
+| `nai-diffusion-4-5-full`, `nai-diffusion-4-5-curated` | Available | Available |
+
+Medium uses 14 steps, `k_euler_ancestral`, and `cfg_rescale=0`. You can adjust `scale`. With a personal key, choose `nai-diffusion-5-full-medium` for generation, image-to-image, and inpainting. The server automatically selects `nai-diffusion-5-full-medium-inpainting` for `inpaint_image`.
 
 **Get the template before the first generation or edit.** Ask your assistant to call `get_nai_prompt` with `{}`, read the complete bundled [`prompts/novelAI_prompt.md`](prompts/novelAI_prompt.md), then compose the prompt. For example: “Get the template first, then draw a coastal lighthouse at 1024 × 1024 using the default model and no references.”
 

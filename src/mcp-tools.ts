@@ -3,7 +3,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 import { Ajv } from 'ajv';
-import type { FreeQuota } from './free-quota.js';
+import { FreeQuotaExceeded, type FreeQuota } from './free-quota.js';
 import { archivePublicUrl, DEFAULT_IMAGE_TTL_MS, saveArchivedImage } from './image-archive.js';
 import type { ArchiveMetadataInput } from './image-archive.js';
 import {
@@ -11,9 +11,9 @@ import {
   prepareImg2ImgImage, prepareInpaintMask, preparePreciseReferenceImage, resolveImageInput,
 } from './image-input.js';
 import { alignDimension, ENCODE_VIBE_MODELS, MAX_SEED, MAX_VIBE_REFERENCES, resolveGenerationModel, validateGenerationFeatures } from './model-registry.js';
-import { DEFAULT_UPSCALE_MODEL, type NovelAIClient } from './novelai-client.js';
+import { DEFAULT_UPSCALE_MODEL, NovelAIHttpError, type NovelAIClient } from './novelai-client.js';
 import {
-  AUGMENT_REQ_TYPES, DEFAULT_MODEL, EMOTION_MOODS, IMAGE_FORMATS, IMAGE_MODELS, NOISE_SCHEDULES,
+  AUGMENT_REQ_TYPES, DEFAULT_MODEL, EMOTION_MOODS, FREE_IMAGE_MODELS, IMAGE_FORMATS, IMAGE_MODELS, MEDIUM_MODEL, NOISE_SCHEDULES,
   PRECISE_REFERENCE_TYPES, QUALITY_PRESETS, SAMPLERS, UC_PRESET_NAMES,
 } from './types.js';
 import type {
@@ -23,7 +23,7 @@ import type {
 import { VibeCache, vibeCacheKey } from './vibe-cache.js';
 
 export const SERVER_NAME = 'novelai-mcp-server';
-export const SERVER_VERSION = '2.0.0';
+export const SERVER_VERSION = '2.1.0';
 
 const FREE_ONLY = '当前为免费体验模式，仅支持文生图（generate_image）与提示词模板（get_nai_prompt）。请在请求头配置 Authorization: Bearer <您的API_KEY> 解锁全部功能。';
 const PROMPT_HINT = '首次调用 generate_image、img2img 或 inpaint_image 前，请先调用 get_nai_prompt 读取完整的 NovelAI 提示词模板。';
@@ -54,7 +54,12 @@ const object = (properties: Properties, required: string[] = []) => (
   { type: 'object' as const, properties, required, additionalProperties: false }
 );
 
-const modelField = { ...choice(`出图模型。省略时默认 ${DEFAULT_MODEL}（V5 Full）。`, IMAGE_MODELS), default: DEFAULT_MODEL };
+const mediumSettings = 'V5 Medium 固定 14 步、k_euler_ancestral、cfg_rescale=0。';
+const modelField = { ...choice(`出图模型。省略时默认 ${DEFAULT_MODEL}（V5 Full）。${mediumSettings}`, IMAGE_MODELS), default: DEFAULT_MODEL };
+const freeModelField = {
+  ...choice(`免费档默认 ${MEDIUM_MODEL}（V5 Medium）。${mediumSettings}`, FREE_IMAGE_MODELS),
+  default: MEDIUM_MODEL,
+};
 const generationFields = {
   base_prompt: nonempty('全局场景与风格提示词。'),
   base_negative_prompt: text('全局负面提示词。省略或传空字符串时使用默认负面提示词。'),
@@ -174,8 +179,8 @@ const freeSize = (label: string, value: number) => ({
 });
 const freeTools = [
   tool('generate_image', generateDescription, {
-    ...generationFields, width: freeSize('宽度', DEFAULT_WIDTH), height: freeSize('高度', DEFAULT_HEIGHT),
-    steps: bounded('integer', '采样步数，免费体验最多 28 步。', 1, MAX_FREE_STEPS),
+    ...generationFields, model: freeModelField, width: freeSize('宽度', DEFAULT_WIDTH), height: freeSize('高度', DEFAULT_HEIGHT),
+    steps: bounded('integer', 'V5 Medium 固定 14 步，V4.5 最多 28 步。', 1, MAX_FREE_STEPS),
   }, ['base_prompt']),
   promptTool,
 ];
@@ -213,6 +218,28 @@ const asText = (value: string) => ({ type: 'text' as const, text: value });
 const asJson = (value: object): CallToolResult => ({ content: [asText(JSON.stringify(value))] });
 const failure = (message: string): CallToolResult => ({ isError: true, content: [asText(message)] });
 
+const freeInvite = '可到 [https://api.chiyotobi.party/](https://api.chiyotobi.party/) 注册并配置个人 API Key 继续使用。欢迎加入 QQ 群 1108294132 交流';
+const beijingTime = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
+
+function recoveryTime(retryAt: number): string {
+  // Round up so a retry at the displayed minute is never early.
+  const parts = beijingTime.formatToParts(Math.ceil(retryAt / 60000) * 60000);
+  const { month, day, hour, minute } = Object.fromEntries(parts.map(part => [part.type, part.value]));
+  return `${month} 月 ${day} 日 ${hour}:${minute}`;
+}
+
+function freeRateLimit(error: FreeQuotaExceeded | NovelAIHttpError): CallToolResult {
+  const reason = error instanceof FreeQuotaExceeded ? error.message : '免费生图请求过多';
+  const { retryAt } = error;
+  const hint = retryAt ? `预计北京时间 ${recoveryTime(retryAt)} 恢复` : '请稍后重试';
+  return {
+    ...failure(`${reason}，${hint}。${freeInvite}`),
+    _meta: { statusCode: 429, ...(retryAt && { retryAt: new Date(retryAt).toISOString() }) },
+  };
+}
+
 function checkVibeReference(ref: VibeReferenceInput): void {
   if ([ref.image, ref.encoded_vibe, ref.vibe_id].filter(value => value !== undefined).length !== 1) {
     throw new Error('每个风格参考必须提供 image、vibe_id 或 encoded_vibe 中的一项');
@@ -233,6 +260,7 @@ export function createNovelAIMcpServer(options: NovelAIMcpServerOptions): Server
   if (mode !== 'free' && mode !== 'paid') throw new Error('必须指定免费或付费服务模式');
   if (!Number.isSafeInteger(imageTtlMs) || imageTtlMs <= 0) throw new Error('imageTtlMs 必须为正整数毫秒');
   const { tools, validators } = catalogs[mode];
+  const defaultModel = mode === 'free' ? MEDIUM_MODEL : DEFAULT_MODEL;
   const vibeCache = options.vibeCache ?? new VibeCache();
   const readImage = (input: string) => resolveImageInput(input, { archiveDir, imageOrigin, imageTtlMs });
 
@@ -288,9 +316,9 @@ export function createNovelAIMcpServer(options: NovelAIMcpServerOptions): Server
     const hasPrecise = Boolean(args.character_references?.length);
     const hasVibes = Boolean(args.vibe_references?.length);
     if (hasPrecise && hasVibes) throw new Error('精确参考与风格参考不能同时使用');
-    const model = args.model ?? DEFAULT_MODEL;
+    const model = args.model ?? defaultModel;
     if (args.model === undefined && (hasPrecise || hasVibes)) {
-      throw new Error(`默认模型 ${DEFAULT_MODEL} 不支持参考图；请显式选择 V4.5 模型（${ENCODE_VIBE_MODELS.join('、')}）。`);
+      throw new Error(`默认模型 ${defaultModel} 不支持参考图；请显式选择 V4.5 模型（${ENCODE_VIBE_MODELS.join('、')}）。`);
     }
     const params: ImageGenerationParams = {
       action, model, prompt: args.base_prompt, negative_prompt: args.base_negative_prompt || DEFAULT_NEGATIVE_PROMPT,
@@ -437,7 +465,7 @@ export function createNovelAIMcpServer(options: NovelAIMcpServerOptions): Server
 
   const server = new Server({ name: SERVER_NAME, version: SERVER_VERSION }, {
     capabilities: { tools: {} },
-    instructions: `默认出图模型为 ${DEFAULT_MODEL}（V5 Full）。${PROMPT_HINT}${IMAGE_RECEIPT}${mode === 'free' ? FREE_ONLY : ''}`,
+    instructions: `默认出图模型为 ${defaultModel}（${mode === 'free' ? 'V5 Medium' : 'V5 Full'}）。${PROMPT_HINT}${IMAGE_RECEIPT}${mode === 'free' ? FREE_ONLY : ''}`,
   });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
   server.setRequestHandler(CallToolRequestSchema, async ({ params: { name, arguments: args = {} } }): Promise<CallToolResult> => {
@@ -485,6 +513,9 @@ export function createNovelAIMcpServer(options: NovelAIMcpServerOptions): Server
         default: return failure('未知工具');
       }
     } catch (error) {
+      if (mode === 'free' && (error instanceof FreeQuotaExceeded || (error instanceof NovelAIHttpError && error.status === 429))) {
+        return freeRateLimit(error);
+      }
       console.error(`[${transportLabel}] 工具执行失败`, name);
       const code = (error as NodeJS.ErrnoException)?.code;
       const message = code && name === 'get_nai_prompt' ? '无法读取提示词模板文件'

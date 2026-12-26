@@ -10,6 +10,7 @@ import { AUGMENT_REQ_TYPES, DEFAULT_MODEL, EMOTION_MOODS, IMAGE_MODELS } from '.
 
 const png = await sharp({ create: { width: 64, height: 64, channels: 4, background: { r: 30, g: 100, b: 120, alpha: 0.7 } } }).png().toBuffer();
 const image = png.toString('base64');
+const v5Medium = 'nai-diffusion-5-full-medium';
 const v5Full = 'nai-diffusion-5-full';
 const v5Curated = 'nai-diffusion-5-curated';
 const v45Full = 'nai-diffusion-4-5-full';
@@ -49,11 +50,11 @@ function withEnv(t, values) {
   }
 }
 
-test('仅四个图像模型，V5 Full 默认；生成保留各模型的提示词、预设、请求头和原图', async t => {
+test('五个图像模型，V5 Full 默认；生成保留各模型的提示词、预设、请求头和原图', async t => {
   const { client, requests } = await mockNovelAI(t);
-  const cases = [[v5Full, 4, 23, 7, false], [v5Curated, 4, 23, 7, false], [v45Full, 3, 28, 6, true], [v45Curated, 3, 28, 5, true]];
+  const cases = [[v5Medium, 4, 14, 7, false], [v5Full, 4, 23, 7, false], [v5Curated, 4, 23, 7, false], [v45Full, 3, 28, 6, true], [v45Curated, 3, 28, 5, true]];
   assert.equal(DEFAULT_MODEL, v5Full);
-  assert.deepEqual(IMAGE_MODELS, cases.map(([model]) => model));
+  assert.deepEqual([...IMAGE_MODELS].sort(), cases.map(([model]) => model).sort());
   assert.deepEqual(Object.keys(MODEL_REGISTRY).sort(), [...IMAGE_MODELS].sort());
   assert.deepEqual(ENCODE_VIBE_MODELS, [v45Full, v45Curated]);
   for (const [model, version, steps, scale, brownian] of cases) {
@@ -92,10 +93,41 @@ test('仅四个图像模型，V5 Full 默认；生成保留各模型的提示词
     assert.deepEqual(result.rawBuffer, png);
     assert.deepEqual(result.images[0].buffer, png);
   }
-  for (const model of ['nai-diffusion-5-full-medium', 'nai-diffusion-4-full', 'nai-diffusion-4-curated-preview', 'nai-diffusion-3', 'nai-diffusion-furry-3']) {
+  for (const model of ['nai-diffusion-4-full', 'nai-diffusion-4-curated-preview', 'nai-diffusion-3', 'nai-diffusion-furry-3']) {
     await assert.rejects(client.generateImage({ prompt: 'clouds', model }), /不支持该模型/);
   }
-  assert.equal(requests.length, 4);
+  assert.equal(requests.length, 5);
+});
+
+test('Medium 三种生成方式固定采样，保留 scale 并拒绝参考', async t => {
+  const { client, requests } = await mockNovelAI(t);
+  for (const action of ['generate', 'img2img', 'infill']) {
+    const input = { prompt: 'rose', model: v5Medium, action, steps: 35, sampler: 'k_euler', cfg_rescale: 0.8, scale: 4.5, seed: 42 };
+    if (action !== 'generate') input.image = image;
+    if (action === 'infill') input.mask = image;
+    const result = await client.generateImage(input);
+    const { body } = requests.at(-1);
+    assert.equal(body.model, action === 'infill' ? `${v5Medium}-inpainting` : v5Medium);
+    assert.equal(result.model, body.model);
+    assert.equal(result.requestedModel, v5Medium);
+    assert.equal(body.action, action);
+    assert.equal(body.parameters.steps, 14);
+    assert.equal(body.parameters.sampler, 'k_euler_ancestral');
+    assert.equal(body.parameters.cfg_rescale, 0);
+    assert.equal(body.parameters.scale, 4.5);
+    if (action !== 'generate') assert.equal(body.parameters.image, image);
+    if (action === 'infill') assert.equal(body.parameters.mask, image);
+  }
+  for (const action of ['generate', 'img2img', 'infill']) {
+    for (const reference of [
+      { vibeReferences: [{ encoded_vibe: image }] },
+      { reference_image_multiple: [image] },
+      { characterReferences: [{ image, type: 'style' }] },
+    ]) {
+      await assert.rejects(client.generateImage({ prompt: 'rose', model: v5Medium, action, image, mask: image, ...reference }), /Vibe|精确参考/);
+    }
+  }
+  assert.equal(requests.length, 3);
 });
 
 test('单图不做隐式转换，任何显式非 1 的 n_samples 都不会请求上游', async t => {
@@ -333,7 +365,7 @@ test('放大保留原图、V4.5 编码保留二进制、标签保留查询与上
     assert.deepEqual(requests.at(-1).body, body);
     assert.equal(requests.at(-1).method, 'POST');
   }
-  for (const model of [v5Full, v5Curated, 'nai-diffusion-4-full', undefined]) {
+  for (const model of [v5Medium, v5Full, v5Curated, 'nai-diffusion-4-full', undefined]) {
     await assert.rejects(client.encodeVibe({ image, model }), /仅支持 V4\.5/);
   }
   assert.deepEqual(await client.suggestTags({ prompt: '秋 & 黄', lang: 'jp' }), { tags });

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { access, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { access, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, parse, resolve } from 'node:path';
@@ -126,7 +127,8 @@ async function mockUpstream(t, beforeReply) {
     for await (const _ of req) { /* consume request before replying */ }
     const call = { method: req.method, route: req.url, auth: req.headers.authorization };
     calls.push(call);
-    await beforeReply?.(call);
+    await beforeReply?.(call, res);
+    if (res.writableEnded) return;
     if (call.auth === `Bearer ${rejectedKey}`) return res.writeHead(401).end();
     if (call.method === 'GET' && call.route === '/v1/usage' && balances.has(call.auth)) {
       return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ balance: balances.get(call.auth) }));
@@ -204,6 +206,63 @@ test('真实 SDK 握手不发 ID；仅省略 Authorization 使用免费工具及
   })));
   assert.ok((await readdir(dataDir)).includes('free-quota.json'));
   assert.ok(!(await readdir(archiveDir)).includes('free-quota.json'));
+});
+
+const invite = '可到 [https://api.chiyotobi.party/](https://api.chiyotobi.party/) 注册并配置个人 API Key 继续使用。欢迎加入 QQ 群 1108294132 交流';
+
+test('免费满额显示北京时间及注册加群引导；个人模式不受免费池影响', async t => {
+  const now = Date.UTC(2026, 11, 26, 12);
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const { calls, upstreamBaseUrl } = await mockUpstream(t);
+  const { mcp } = await fixture(t, { upstreamBaseUrl, async seed(_archiveDir, dir) {
+    await mkdir(dir);
+    const entries = [...Array(70).fill('v5'), ...Array(400).fill('v45')].map(pool => ({
+      pool, id: randomUUID(), at: pool === 'v5' ? Date.UTC(2026, 11, 26, 8, 29, 1) : Date.UTC(2026, 11, 26, 11),
+    }));
+    await writeFile(join(dir, 'free-quota.json'), JSON.stringify({ version: 1, entries }));
+  } });
+  for (const [model, family, time, retryAt] of [
+    [undefined, 'V5', '12 月 26 日 21:30', '2026-12-26T13:29:01.000Z'],
+    ['nai-diffusion-4-5-full', 'V4.5', '12 月 27 日 00:00', '2026-12-26T16:00:00.000Z'],
+  ]) {
+    const result = await postResult(mcp, callTool({ ...generation, arguments: { ...generation.arguments, model } }));
+    assert.equal(result.isError, true);
+    assert.equal(result.content[0].text, `${family}免费额度已用完，预计北京时间 ${time} 恢复。${invite}`);
+    assert.deepEqual(result._meta, { statusCode: 429, retryAt });
+  }
+  assert.equal(calls.length, 0);
+  const paid = await postResult(mcp, callTool(generation), auth(personalKey));
+  assert.notEqual(paid.isError, true);
+  assert.match(paid.content[0].text, /模型 nai-diffusion-5-full ·/);
+  assert.equal(calls.length, 1);
+});
+
+test('上游 429 只为免费用户显示引导，支持两种 Retry-After 和缺省值，失败释放额度', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 11, 26, 12) });
+  let retryAfter;
+  let status = 429;
+  const { upstreamBaseUrl } = await mockUpstream(t, (_call, res) => {
+    if (retryAfter) res.setHeader('Retry-After', retryAfter);
+    res.writeHead(status, { 'Content-Type': 'application/json' }).end('{"message":"upstream busy"}');
+  });
+  const { mcp, dataDir } = await fixture(t, { upstreamBaseUrl });
+  for (const value of ['90', 'Sat, 26 Dec 2026 12:01:30 GMT', undefined, 'invalid']) {
+    retryAfter = value;
+    const result = await postResult(mcp, callTool(generation));
+    const dated = value && value !== 'invalid';
+    assert.equal(result.isError, true);
+    assert.equal(result.content[0].text, `免费生图请求过多，${dated ? '预计北京时间 12 月 26 日 20:02 恢复' : '请稍后重试'}。${invite}`);
+    assert.equal(result._meta.statusCode, 429);
+    assert.equal(result._meta.retryAt, dated ? '2026-12-26T12:01:30.000Z' : undefined);
+  }
+  const paid = await postResult(mcp, callTool(generation), auth(personalKey));
+  assert.match(paid.content[0].text, /NovelAI HTTP 429.*upstream busy/);
+  assert.doesNotMatch(paid.content[0].text, /1108294132|chiyotobi/);
+  status = 503;
+  const other = await postResult(mcp, callTool(generation));
+  assert.match(other.content[0].text, /NovelAI HTTP 503/);
+  assert.doesNotMatch(other.content[0].text, /1108294132|chiyotobi/);
+  assert.deepEqual(JSON.parse(await readFile(join(dataDir, 'free-quota.json'), 'utf8')).entries, []);
 });
 
 test('同一 SDK Client 空闲 31 分钟后不重新 initialize，直接调用不计费工具', { timeout: 15_000 }, async t => {

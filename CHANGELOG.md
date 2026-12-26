@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## 2.1.0（2026-12-26）
+
+- 免费档的 V5 仅保留 Medium，默认使用该模型。所有匿名用户在滚动 5 小时内共享 70 张 V5 和 400 张 V4.5 额度。升级保留原有用量。
+- 付费档保留原有模型、默认 V5 Full 和 9 个工具，新增 Medium 文生图、图生图和专用局部重绘。
+- 免费档限流提示包含注册和 QQ 群入口。额度用完时显示预计恢复的北京时间，上游限流时根据 `Retry-After` 提示重试时间。
+
 ## 2.0.0（2026-11-21）
 
 ### Added

@@ -12,14 +12,18 @@
 | 用量归属 | 使用服务端默认凭据；所有匿名用户共用免费池 | 向上游使用自己的 `USER_API_KEY`；不占用免费池 |
 | 生图限制 | 每次 1 张；宽、高均为 64 的倍数，宽 × 高 ≤ 1,048,576，步数 ≤ 28；不允许任何参考图、精确参考或 Vibe 参考 | 工具、参考和模型组合须符合相应输入约束；计费以上游为准 |
 
-免费额度按**过去 5 小时的滑动窗口**计算：V4.5 Full 与 Curated **合计 400 张**，V5 Full 与 Curated **合计 100 张**。不是每个用户或每个模型各有一份。并发请求在出图前先持久化预占，生成失败回滚该次预占；保留数据卷重启不会重置额度。传入无效个人密钥不会自动降级为免费调用。
+所有匿名用户共享**过去 5 小时**的免费额度。**V5 Medium 共 70 张**，**V4.5 Full 与 Curated 合计 400 张**。每次请求先预占一张，生成失败会退回。保留数据卷重启时，用量记录会保留。额度用完后，工具会提示预计恢复的北京时间。传入无效个人密钥不会自动降级为免费调用。
 
-支持以下四个模型。**V5 Full** 是无参考生图的默认模型；付费使用精确或 Vibe 参考时请选择相应的 V4.5 模型。两种模式下文生图都只生成一张，`n_samples` 固定为 1。
+免费档默认 **V5 Medium**，付费档默认 **V5 Full**。两档文生图的 `n_samples` 均固定为 1。使用精确或 Vibe 参考时，请用个人密钥并显式选择 V4.5 模型。
 
-| 系列 | Full | Curated |
+| 模型 | 免费档 | 付费档 |
 |---|---|---|
-| V5 | `nai-diffusion-5-full`（默认） | `nai-diffusion-5-curated` |
-| V4.5 | `nai-diffusion-4-5-full` | `nai-diffusion-4-5-curated` |
+| `nai-diffusion-5-full-medium` | 默认 | 可选 |
+| `nai-diffusion-5-full` | — | 默认 |
+| `nai-diffusion-5-curated` | — | 可选 |
+| `nai-diffusion-4-5-full`、`nai-diffusion-4-5-curated` | 可选 | 可选 |
+
+Medium 固定使用 14 步、`k_euler_ancestral` 和 `cfg_rescale=0`，支持调整 `scale`。付费档使用 Medium 文生图、图生图或局部重绘时，都传 `nai-diffusion-5-full-medium`。调用 `inpaint_image` 时服务会自动选择 `nai-diffusion-5-full-medium-inpainting`。
 
 **首次出图或重绘前先取模板。** 在客户端要求助手用 `{}` 调用 `get_nai_prompt`，读取服务随附的完整 [`prompts/novelAI_prompt.md`](prompts/novelAI_prompt.md)，再据此组织提示词。例如：「先取模板，用默认模型画一张 1024 × 1024 的海边灯塔，不使用参考图。」
 

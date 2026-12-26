@@ -7,7 +7,7 @@
 | 工具 | 匿名 | 个人 | 输入 / 返回 |
 |---|:---:|:---:|---|
 | `get_nai_prompt` | ✓ | ✓ | 无参数 `{}`，返回完整提示词模板；首次生图或重绘前先调用 |
-| `generate_image` | ✓ | ✓ | 传 `base_prompt` 文生图，`model` 默认 V5 Full；`n_samples` 固定为 1 |
+| `generate_image` | ✓ | ✓ | 传 `base_prompt` 文生图，匿名默认 V5 Medium，个人默认 V5 Full，`n_samples` 固定为 1 |
 | `img2img` | — | ✓ | 用 `source_image`、`base_prompt` 重绘；`strength` 调整改动幅度 |
 | `inpaint_image` | — | ✓ | 源图、提示词加 `mask_image` 或 `mask_regions`；不要传 Vibe 参考 |
 | `augment_image` | — | ✓ | `source_image` 加 `req_type`，如线稿、着色或去背景 |
@@ -24,10 +24,10 @@
    ```json
    {
      "base_prompt": "coastal lighthouse, ocean, dawn, watercolor",
-     "model": "nai-diffusion-5-full",
+     "model": "nai-diffusion-5-full-medium",
      "width": 1024,
      "height": 1024,
-     "steps": 23,
+     "steps": 14,
      "n_samples": 1
    }
    ```
@@ -36,10 +36,12 @@
 
 ## 模型和免费额度
 
-- V5：`nai-diffusion-5-full`（无参考时默认）、`nai-diffusion-5-curated`。V5 支持透明背景，不支持 Vibe 或精确参考。
+- 免费档的 V5 仅提供 `nai-diffusion-5-full-medium`。付费档还可选 `nai-diffusion-5-full`（默认）和 `nai-diffusion-5-curated`。V5 支持透明背景，不支持 Vibe 或精确参考。
+- Medium 固定 14 步、`k_euler_ancestral` 和 `cfg_rescale=0`，保留 `scale`。个人模式用 Medium 调用 `inpaint_image` 时，服务自动切换到 `nai-diffusion-5-full-medium-inpainting`。
 - V4.5：`nai-diffusion-4-5-full`、`nai-diffusion-4-5-curated`。付费请求可选择精确参考或 Vibe 参考，不能混用。使用参考时建议显式指定模型。
 - 匿名仅限纯文生图。一张图的宽、高均须是 64 的正整数倍，总像素不超过 1,048,576，步数不超过 28。不要传参考字段，空数组也不行。
-- 所有匿名用户共用过去 5 小时的两池：V4.5 合计 400 张、V5 合计 100 张。并发调用先预占，失败回滚；数据卷保留时重启不重置。达到限额请等最早一笔移出窗口或切换个人密钥，不要不断重试。
+- 所有匿名用户共享过去 5 小时的额度，V4.5 合计 400 张，V5 Medium 合计 70 张。并发调用先预占，失败会退回，保留数据卷重启时用量不重置。
+- 免费额度用完或上游限流时，MCP 工具返回 `isError: true` 和 `_meta.statusCode: 429`。有恢复时间时，正文显示北京时间，`_meta.retryAt` 为 UTC 时间。请等到提示的时间再试，或配置个人密钥。
 
 ## 图片输入和下载
 

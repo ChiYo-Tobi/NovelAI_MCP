@@ -23,6 +23,8 @@ const descriptions = {
 };
 const names = Object.keys(descriptions);
 const v45 = 'nai-diffusion-4-5-full';
+const medium = 'nai-diffusion-5-full-medium';
+const freeModels = [medium, v45, 'nai-diffusion-4-5-curated'];
 const freeOnly = '当前为免费体验模式，仅支持文生图（generate_image）与提示词模板（get_nai_prompt）。请在请求头配置 Authorization: Bearer <您的API_KEY> 解锁全部功能。';
 const imageOrigin = new URL('https://images.example.invalid/gateway/novelai');
 const promptFile = new URL('../prompts/novelAI_prompt.md', import.meta.url);
@@ -98,14 +100,15 @@ for (const mode of ['paid', 'free']) {
     assert.equal(capabilities.resources, undefined);
     assert.match(client.getInstructions(), /首次.*先调用 get_nai_prompt/);
     assert.equal(DEFAULT_MODEL, 'nai-diffusion-5-full');
-    assert.deepEqual([...IMAGE_MODELS].sort(), [DEFAULT_MODEL, 'nai-diffusion-5-curated', v45, 'nai-diffusion-4-5-curated'].sort());
+    assert.deepEqual(IMAGE_MODELS, [DEFAULT_MODEL, 'nai-diffusion-5-curated', ...freeModels]);
+    assert.ok(client.getInstructions().includes(mode === 'free' ? `${medium}（V5 Medium）` : `${DEFAULT_MODEL}（V5 Full）`));
     for (const definition of tools) {
       assert.equal(definition.description, descriptions[definition.name], definition.name);
       assert.equal(definition.inputSchema.additionalProperties, false, definition.name);
       if (names.slice(0, 3).includes(definition.name)) {
         const fields = definition.inputSchema.properties;
-        assert.equal(fields.model.default, DEFAULT_MODEL);
-        assert.deepEqual(fields.model.enum, [...IMAGE_MODELS]);
+        assert.equal(fields.model.default, mode === 'free' ? medium : DEFAULT_MODEL);
+        assert.deepEqual(fields.model.enum, mode === 'free' ? freeModels : [...IMAGE_MODELS]);
         assert.equal(fields.n_samples.const, 1);
         assert.equal(fields.n_samples.default, 1);
       }
@@ -140,6 +143,9 @@ test('免费无效请求全部在配额和上游前拒绝，包括原始尺寸�
   let reservations = 0;
   const { call } = await connect(t, { mode: 'free', client: api.client, quota: { run: () => { reservations++; throw new Error('不应进入配额'); } } });
   const invalid = [
+    ...[DEFAULT_MODEL, 'nai-diffusion-5-curated', `${medium}-inpainting`, 'nai-diffusion-5-medium'].map(model => [
+      { model }, `不支持该模型。可选模型：${freeModels.join('、')}`,
+    ]),
     [{ width: 831 }, /width.*64/], [{ height: 1215 }, /height.*64/], [{ width: 1024, height: 1088 }, /1,048,576/],
     [{ width: 1024 }, /1,048,576/], [{ steps: 29 }, /steps.*28/], [{ steps: '28' }, /steps/], [{ model: 'unknown' }, /不支持该模型.*可选模型/],
     [{ base_prompt: '  ' }, /base_prompt/], [{ character_references: [] }, /character_references.*请配置个人 API Key/], [{ vibe_references: [] }, /vibe_references.*请配置个人 API Key/],
@@ -156,7 +162,7 @@ test('免费无效请求全部在配额和上游前拒绝，包括原始尺寸�
   assert.deepEqual(api.calls, []);
 });
 
-test('免费默认、四个模型及边界尺寸均走一次共享配额，模板不占用配额', async t => {
+test('免费默认 Medium、三个模型及边界尺寸均走一次共享配额，模板不占用配额', async t => {
   const events = [];
   const api = upstream({ generateImage: async params => {
     events.push(['generate', params.model]);
@@ -174,13 +180,13 @@ test('免费默认、四个模型及边界尺寸均走一次共享配额，模�
   } };
   const { call } = await connect(t, { mode: 'free', client: api.client, quota });
   success(await call('get_nai_prompt'));
-  const cases = [undefined, ...IMAGE_MODELS];
+  const cases = [undefined, ...freeModels];
   for (const model of cases) {
     const args = model ? { model, width: 1024, height: 1024, steps: 28, n_samples: 1 } : {};
     const content = success(await call('generate_image', { base_prompt: '松林', characters: [{ prompt: '旅人' }], ...args }));
     imageContent(content, 1, outputs.png);
   }
-  assert.deepEqual(events, cases.flatMap(m => ['reserve', 'generate', 'complete'].map(e => [e, m ?? DEFAULT_MODEL])));
+  assert.deepEqual(events, cases.flatMap(m => ['reserve', 'generate', 'complete'].map(e => [e, m ?? medium])));
   assert.equal(api.calls.length, cases.length);
   assert.deepEqual([api.calls[0].args[0].width, api.calls[0].args[0].height], [832, 1216]);
 });

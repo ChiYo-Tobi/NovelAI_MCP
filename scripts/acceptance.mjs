@@ -90,10 +90,19 @@ async function image(s,name,args,model) {
   imageIds.push(match[1]); return { id:match[1],url:match[0],at:Date.now() };
 }
 const freeNames=['generate_image','get_nai_prompt'];
+const medium='nai-diffusion-5-full-medium';
+const full='nai-diffusion-5-full';
+const freeModels=[medium,'nai-diffusion-4-5-full','nai-diffusion-4-5-curated'];
+const paidModels=[full,'nai-diffusion-5-curated',...freeModels];
 const paidNames=[...freeNames,'img2img','inpaint_image','augment_image','upscale_image','encode_vibe','get_subscription','suggest_tags'].sort();
 async function checkList(client, expected) {
   const { tools } = await rpc(client, 'tools/list');
   assert.deepEqual(tools.map(t => t.name).sort(), expected);
+  for (const tool of tools.filter(t => ['generate_image','img2img','inpaint_image'].includes(t.name))) {
+    const model = tool.inputSchema.properties.model;
+    assert.equal(model.default, client.key ? full : medium);
+    assert.deepEqual(model.enum, client.key ? paidModels : freeModels);
+  }
 }
 async function checkCatalog(client, expected) {
   await checkList(client, expected);
@@ -139,15 +148,16 @@ async function live(free, paid) {
   const health=await fetch(`${base}/mcp/health`); assert.equal(health.status,200); assert.equal((await health.json()).status,'ok'); log('original site and MCP health');
   for(const name of paidNames.filter(n=>!freeNames.includes(n))) assert.match(await denied(free,name,{}),/免费体验/);
   for(const bad of [{n_samples:2},{width:2048,height:2048},{width:513},{steps:29},{character_references:[]},{vibe_references:[]}]) await denied(free,'generate_image',{...args,...bad});
-  for(const bad of [{n_samples:2},{model:'nai-diffusion-3'},{model:'nai-diffusion-5-full-medium'}]) await denied(paid,'generate_image',{...args,...bad});
+  for(const model of [full,'nai-diffusion-5-curated']) await denied(free,'generate_image',{...args,model});
+  for(const bad of [{n_samples:2},{model:'nai-diffusion-3'},{model:'nai-diffusion-5-medium'}]) await denied(paid,'generate_image',{...args,...bad});
   log('free tool/argument restrictions, single-image and retired model rejection');
   const raw = await subscription(paid);
   const ref=await fetch(`${base}/v1/usage`,{redirect:'error',headers:{Authorization:`Bearer ${apiKey}`}}); assert.equal(ref.status,200); const reference=await ref.json();
   assert.ok(Object.keys(reference).every(k=>Object.hasOwn(raw,k)) && raw.unit===reference.unit && raw.balance===reference.balance); log('personal wallet matches /v1/usage; no balance or key logged');
-  const full='nai-diffusion-5-full'; const first=await image(free,'generate_image',args,full); log('free default V5 Full generation and byte-identical public link');
+  const first=await image(free,'generate_image',args,medium); log('free default V5 Medium generation and byte-identical public link');
   const second=await image(paid,'generate_image',args,full); log('personal default V5 Full');
   for(const model of ['nai-diffusion-5-curated','nai-diffusion-4-5-full']) {await image(paid,'generate_image',{...args,model},model); log(`personal explicit ${model}`);}
-  await image(paid,'img2img',{...args,source_image:second.id,strength:0.35},full); log('personal img2img from archived image ID');
+  await image(paid,'img2img',{...args,model:medium,source_image:second.id,strength:0.35},medium); log('personal Medium img2img from archived image ID');
   console.log('Waiting for the real 300-second TTL (no additional generation)...');
   await wait(Math.max(0,first.at+302000-Date.now()));
   const gone=await fetch(first.url,{cache:'no-store',redirect:'error'}); assert.equal(gone.status,404); await gone.body?.cancel(); log('expired public image returns 404');

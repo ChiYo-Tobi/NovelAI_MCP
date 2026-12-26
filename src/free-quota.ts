@@ -2,16 +2,25 @@ import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { mkdir, open, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import { MEDIUM_MODEL } from './types.js';
 import type { Model } from './types.js';
 
 const WINDOW_MS = 5 * 60 * 60 * 1000;
-const LIMITS = { v45: 400, v5: 100 } as const;
+const LIMITS = { v45: 400, v5: 70 } as const;
 type Pool = keyof typeof LIMITS;
 interface Entry { id: string; pool: Pool; at: number }
 
+export class FreeQuotaExceeded extends Error {
+  readonly limit: number;
+  constructor(readonly pool: Pool, readonly retryAt: number) {
+    super(`${pool === 'v45' ? 'V4.5' : 'V5'}免费额度已用完`);
+    this.limit = LIMITS[pool];
+  }
+}
+
 function poolFor(model: Model): Pool {
   switch (model) {
-    case 'nai-diffusion-5-full': case 'nai-diffusion-5-curated': return 'v5';
+    case MEDIUM_MODEL: return 'v5';
     case 'nai-diffusion-4-5-full': case 'nai-diffusion-4-5-curated': return 'v45';
     default: throw new Error('免费体验不支持该模型');
   }
@@ -88,8 +97,9 @@ export class FreeQuota {
       const entries = stored.filter(e => e.at > at - WINDOW_MS);
       const used = entries.filter(e => e.pool === pool);
       if (used.length >= LIMITS[pool]) {
-        const next = Math.min(...used.map(e => e.at)) + WINDOW_MS;
-        throw new Error(`NAI ${pool === 'v45' ? '4.5' : '5'} 系列过去 5 小时的免费体验额度已用尽，预计最早恢复时间：${new Date(next).toISOString()}。请配置个人 API Key 继续使用。`);
+        // A previous release may have admitted more images than the current limit.
+        const times = used.map(e => e.at).sort((a, b) => a - b);
+        throw new FreeQuotaExceeded(pool, times[used.length - LIMITS[pool]] + WINDOW_MS);
       }
       await this.save([...entries, { id, pool, at }]);
     });
